@@ -4,7 +4,85 @@ A real-time cricket match centre: live scoreboard, ball-by-ball commentary, over
 and "Ask the match". A built-in simulator keeps the match `demo` live forever, one ball every 2.5 seconds.
 Teams and players are fictional.
 
+**Live link: https://krikbuzz-live-bftd.onrender.com**
+
+The live link runs on a free instance that sleeps after 15 minutes without visitors. The first request after a sleep
+can take up to a minute; after that every ball arrives live.
+
+![Match centre: scoreboard, prediction buttons, ball-by-ball feed, leaderboard and fan chat on one screen](docs/screenshots/match-centre.jpg)
+
 Architecture, the data model and the trade-offs are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## What is built
+
+| # | Feature | What it does |
+|---|---|---|
+| 1 | **Accounts and roles** | Sign up and log in with email and password. Passwords are stored as salted scrypt hashes and sessions are signed tokens that last 7 days. Signup always creates a fan; the admin comes only from the server's environment. Every protected route checks the role on the server. |
+| 2 | **Live match engine** | A simulator bowls a full T20 with wides, no-balls, byes, wickets, free hits and a chase. `demo` bowls itself and starts a new game when one ends. `del-kol` moves only when an admin bowls it. |
+| 3 | **Ordered ball store** | Every ball gets the next sequence number in the same database transaction that saves it, so the order has no gaps. The scorecard is rebuilt from the stored balls and always matches the scoreboard. |
+| 4 | **Realtime feed** | One WebSocket per fan. Every ball, score change, commentary line, chat message, over result and viewer count is pushed as it happens. |
+| 5 | **Reconnect with no gap and no repeat** | The browser remembers the last sequence number it saw and reconnects with it. The server replays every later ball from the database, then switches the fan to live. |
+| 6 | **Over predictions** | Pick the runs for an over that has not started: `0-5`, `6-10` or `11+`. One pick per fan per over. The pick locks when the first ball of the over is bowled. The exact bucket scores 10 points and the bucket next to it scores 3. |
+| 7 | **Leaderboard** | Totals for every fan across all games of the match, refreshed at the end of each over. |
+| 8 | **Fan chat** | Realtime chat per match, limited to 5 messages every 10 seconds per fan. A word list blocks abuse in English and Hinglish; with an AI key, the model also judges what the list cannot catch. |
+| 9 | **Commentary on every ball** | Each ball gets one line. With an AI key the model writes it from that ball's facts only, and a line containing any number that is not in those facts is thrown away. Otherwise the server writes a factual line. |
+| 10 | **Ask the match** | Questions such as "Who is the top scorer?" are answered from the stored balls. The AI may only choose which query to run; the server computes the answer and writes the sentence. Anything outside the match data is refused. Works by typing or by voice. |
+| 11 | **Innings summary** | A two-sentence summary and three highlights when an innings ends, checked against the scorecard the same way as commentary. |
+| 12 | **Several instances** | With a shared Postgres and Redis, any number of instances act as one. The match row lock decides which instance bowls, and a lost Redis message is repaired from the database. |
+| 13 | **Wicket alerts and offline** | Browser push for wickets, an installable app, and the last scorecard kept for offline viewing. |
+| 14 | **Interface** | One screen for the match, with full views for the feed, predictions, chat, Ask and the scorecard. Light and dark themes, and a phone layout with a bottom bar. |
+| 15 | **Tests** | 18 tests (the two-instance test runs only when a Postgres and a Redis are provided): the laws of the game over 600 simulated matches, the API contract, reconnection during a burst of balls, and a fake AI that invents numbers or hangs. |
+
+AI text is optional everywhere. It appears only when an AI key is set in the server's environment; without one, the same
+screens show the non-AI versions and the match runs exactly the same.
+
+## Screenshots
+
+Taken from the live link.
+
+| Ball-by-ball feed | Predictions and leaderboard |
+|---|---|
+| ![Feed with the first innings summary, three highlights, and one commentary line per ball](docs/screenshots/feed.jpg) | ![Prediction buckets for the next over, the over in progress, a scored pick worth 10 points and the leaderboard](docs/screenshots/predictions.jpg) |
+| Filters for boundaries and wickets, and the innings summary with its three highlights. | The next over is open; the over in progress is locked. A pick of 6-10 on an over of 9 runs scored 10 points. |
+
+| Fan chat | Ask the match |
+|---|---|
+| ![Fan chat with messages, the viewer count and the remaining message allowance](docs/screenshots/chat.jpg) | ![Ask the match: a grounded answer about the top scorer and a refused question about the World Cup](docs/screenshots/ask.jpg) |
+| Viewer count on the left and the rate-limit allowance on the right. Seven messages were sent at once here and five were accepted. | The top-scorer answer names the balls it was computed from. The World Cup question is refused. |
+
+| Full scorecard | Dark theme |
+|---|---|
+| ![Scorecard with batting and bowling tables for both innings](docs/screenshots/scorecard.jpg) | ![The match centre in the dark theme](docs/screenshots/dark-theme.jpg) |
+| Batting, bowling and extras for both innings, rebuilt from the stored balls. | The same screen in the dark theme. |
+
+<img src="docs/screenshots/mobile.jpg" alt="The match centre on a phone, with the bottom navigation bar" width="300" />
+
+On a phone the sections move to a bottom bar.
+
+## Checked on the live link
+
+Measured on 27 December 2026 against the live link, from one laptop.
+
+| Check | Result |
+|---|---|
+| 50 WebSocket clients at once | All 50 connected, none dropped |
+| Every ball to every client | 0 of 750 deliveries missing over 15 balls, all in order |
+| Time from the server's ball timestamp to the client | Median 64 ms, 95th percentile 206 ms, slowest 216 ms |
+| Gap between balls | 2,497 to 2,503 ms |
+| Reconnect after 12 seconds offline | Exactly the 6 missed balls replayed, in order, none repeated |
+| Stored balls | 710 balls, no gap in the sequence |
+| Scoreboard against the scorecard rebuilt from balls | Equal |
+| Requests without a login to predict, chat or simulate | Refused with 401 |
+| A fan calling the admin-only simulate route | Refused with 403 |
+| Second prediction for the same over | Refused with 409 |
+| Prediction for an over that has started | Refused with 409 |
+| Prediction scoring | A 6-10 pick on an over of 9 runs scored 10 points and reached the leaderboard |
+| Chat delivery to a second connection | About 380 ms |
+| Chat rate limit | 7 messages sent at once: 5 accepted, 2 refused with 429 |
+| Chat moderation | An insult was refused with 422 |
+| Ask the match | Correct top scorer and run rate; World Cup and unknown-player questions refused |
+
+The numbers depend on the network between the client and the host. The same checks run locally with `npm test`.
 
 ## Setup
 
@@ -24,10 +102,35 @@ While developing, run `npm run dev:server` and `npm run dev:web` (http://localho
 
 `docker compose up --build` runs two instances with Postgres and Redis, on http://localhost:4001 and http://localhost:4002.
 
-To deploy, run the Dockerfile on a host that allows WebSockets and long-running processes (not serverless functions).
-Set `DATABASE_URL`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, an AI key, and `TRUST_PROXY=1` behind a proxy.
-
 `GET /api/health` returns `{ "status": "ok" }` when the database answers.
+
+## Deployment
+
+The app needs a host that allows WebSockets and a long-running process. Serverless functions cannot run it.
+
+The live link is one Render web service with a Render Postgres database:
+
+| Setting | Value |
+|---|---|
+| Build command | `npm install --include=dev && npx vite build` |
+| Start command | `npm start` |
+| Health check | `/api/health` |
+| `NODE_ENV` | `production` |
+| `TRUST_PROXY` | `1` |
+| `JWT_SECRET` | a long random value |
+| `DATABASE_URL` | the Postgres connection string |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | the admin login; leave the password empty for no admin |
+| `GROQ_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` | optional, turns on AI text |
+
+Use a real Postgres on small instances. The embedded database is meant for a laptop and needs about 1 GB of memory to start.
+The [Dockerfile](Dockerfile) builds the same app as an image, and [`render.yaml`](render.yaml) describes the service for Render.
+
+The web app can also be hosted apart from the server, for example the web app on Netlify and the server on Render:
+
+1. Server: deploy as above and set `CORS_ORIGIN` to the web app's address.
+2. Web app: build with `VITE_API_URL` set to the server's address ([`netlify.toml`](netlify.toml) holds the build settings).
+
+Without `VITE_API_URL` the web app calls the server it was loaded from.
 
 ## `.env.example`
 
@@ -52,6 +155,8 @@ Copy [`.env.example`](.env.example) to `.env`. `.env` is gitignored. Push keys a
 | `BALL_INTERVAL_MS` | `2500` | Gap between demo balls. Capped at 2800 so a ball still lands inside 3 seconds |
 | `RETAIN_GAMES` | `50` | Demo games of balls kept. `0` keeps every ball |
 | `TRUST_PROXY` | `0` | Set to `1` behind one reverse proxy |
+| `CORS_ORIGIN` | empty | Addresses of web apps on other sites that may call the API, comma separated |
+| `VITE_API_URL` | empty | Build time, web app only. Server address when the web app is hosted elsewhere |
 | `PGLITE_DIR` | `./data/pg` | Embedded database directory. Tests use `memory://` |
 
 ## Test logins
