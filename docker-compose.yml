@@ -1,0 +1,33 @@
+# Two app instances sharing Postgres and Redis: http://localhost:4001 and http://localhost:4002
+x-app: &app
+  build: .
+  image: krikbuzz-live
+  environment: &env
+    DATABASE_URL: postgres://krikbuzz:krikbuzz@db:5432/krikbuzz
+    REDIS_URL: redis://redis:6379
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+    ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    GROQ_API_KEY: ${GROQ_API_KEY:-}
+    OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    LLM_PROVIDER: ${LLM_PROVIDER:-}
+    LLM_MODEL: ${LLM_MODEL:-}
+  depends_on:
+    db: { condition: service_healthy }
+    redis: { condition: service_started }
+services:
+  app1:
+    <<: *app
+    ports: ["4001:4000"]
+  app2:
+    <<: *app
+    ports: ["4002:4000"]
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: krikbuzz, POSTGRES_PASSWORD: krikbuzz, POSTGRES_DB: krikbuzz }
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "krikbuzz"], interval: 3s, retries: 20 }
+  redis:
+    image: redis:7-alpine
+volumes: { pg: {} }
